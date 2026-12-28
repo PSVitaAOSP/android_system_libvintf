@@ -19,6 +19,8 @@
 
 #include "RuntimeInfo.h"
 
+#include <android-base/logging.h>
+
 #include "CompatibilityMatrix.h"
 #include "parse_string.h"
 
@@ -110,7 +112,9 @@ bool RuntimeInfo::checkCompatibility(const CompatibilityMatrix& mat, std::string
         }
         return false;
     }
-    if (kernelSepolicyVersion() != mat.framework.mSepolicy.kernelSepolicyVersion()) {
+    // A kernel loads every policy version up to the one it reports (policyvers is its maximum),
+    // so a newer kernel satisfies an older requirement, as libvintf does from Android 9 on.
+    if (kernelSepolicyVersion() < mat.framework.mSepolicy.kernelSepolicyVersion()) {
         if (error != nullptr) {
             *error = "kernelSepolicyVersion = " + to_string(kernelSepolicyVersion())
                      + " but required " + to_string(mat.framework.mSepolicy.kernelSepolicyVersion());
@@ -136,6 +140,23 @@ bool RuntimeInfo::checkCompatibility(const CompatibilityMatrix& mat, std::string
         if (!matchKernelConfigs(matrixKernel.configs(), error)) {
             return false;
         }
+    }
+    // The matrix lists LTS kernels up to its release (4.9 for 8.1). A kernel newer than every one
+    // of them has no fragment to be held to; the old fragments name configs that newer kernels
+    // removed, so they are not applied to it.
+    bool newerThanMatrix = !mat.framework.mKernels.empty();
+    for (const MatrixKernel& matrixKernel : mat.framework.mKernels) {
+        const KernelVersion& lts = matrixKernel.minLts();
+        if (mKernelVersion.version < lts.version ||
+            (mKernelVersion.version == lts.version && mKernelVersion.majorRev <= lts.majorRev)) {
+            newerThanMatrix = false;
+        }
+    }
+    if (!foundMatchedKernelVersion && newerThanMatrix) {
+        LOG(WARNING) << "Kernel " << mKernelVersion
+                     << " is newer than every kernel in the framework matrix; "
+                     << "its kernel configs are not checked";
+        foundMatchedKernelVersion = foundMatchedConditions = true;
     }
     if (!foundMatchedKernelVersion) {
         if (error != nullptr) {
